@@ -14,40 +14,39 @@ iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:#000;di
 #choix h1{font-weight:600;letter-spacing:.12em;font-size:clamp(20px,4vw,34px);margin:0 0 10px;color:#d9b86a}
 #choix button{width:min(340px,90vw);padding:22px 16px;font:600 20px Georgia,serif;letter-spacing:.06em;color:#efe4c9;background:#221e29;border:1px solid #5a4a2a;border-radius:14px;cursor:pointer}
 #choix button:active{background:#2f2938}
-#choix p{color:#8a8090;font-size:13px;text-align:center;max-width:340px;margin:8px 0 0}
-#bascule{position:fixed;z-index:5;display:none;border:0;background:transparent}
-/* télécommande : petit bouton visible en haut à droite */
-body.mj #bascule{display:block;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));padding:6px 10px;border-radius:999px;background:#2d2935;color:#ccc;font:13px sans-serif;border:1px solid #444}
-/* écran joueurs : zone invisible dans le coin haut gauche, double-toucher */
-body.ecran #bascule{display:block;top:0;left:0;width:70px;height:70px}
+#choix p{color:#8a8090;font-size:13px;text-align:center;max-width:340px;margin:8px 0 0;line-height:1.5}
 </style>
 </head><body>
 <div id="choix">
   <h1>CORMYR</h1>
   <button data-v="ecran">Écran joueurs</button>
   <button data-v="mj">Télécommande</button>
-  <p>Le choix est retenu sur cet appareil.<br>Pour changer : bouton « ⇄ » sur la télécommande,<br>double-toucher le coin haut gauche sur l'écran joueurs.</p>
+  <p>Le choix est retenu sur cet appareil.<br>Pour changer : « Changer de mode » dans la télécommande,<br>ou toucher l'écran joueurs pour faire apparaître le bouton.</p>
 </div>
-<iframe id="f" allow="autoplay; fullscreen" allowfullscreen></iframe>
-<button id="bascule" aria-label="Changer de mode"></button>
+<iframe id="f" allow="autoplay; fullscreen; screen-wake-lock" allowfullscreen></iframe>
 <script>
 const EXEC = 'https://script.google.com/macros/s/AKfycbwEUs_olE_86nDeBOk8fvSbBAj9m1Z1KRYQW9vhk6Tve9yAjubOKfUyM21KSEsuS5tfYw/exec';
 const $ = id => document.getElementById(id);
 const lire = () => { try { return localStorage.getItem('mode'); } catch (e) { return null; } };
 const ecrire = v => { try { v ? localStorage.setItem('mode', v) : localStorage.removeItem('mode'); } catch (e) {} };
 
+// Écran allumé : demandé ici, dans la page principale, car la page de Google est dans un cadre qui ne le permet pas.
+let verrou = null;
+async function garderAllume() {
+  try { if (!verrou && navigator.wakeLock) { verrou = await navigator.wakeLock.request('screen'); verrou.addEventListener('release', () => { verrou = null; }); } } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && lire()) garderAllume(); });
+
 function ouvrir(v) {
-  document.body.className = v;
   document.title = v === 'mj' ? 'Télécommande' : 'Écran joueurs';
-  $('bascule').textContent = v === 'mj' ? '⇄ mode' : '';
   $('choix').style.display = 'none';
   const f = $('f');
-  f.src = EXEC + (v === 'mj' ? '?v=mj' : '');
+  f.src = EXEC + '?v=' + v;
   f.style.display = 'block';
+  garderAllume();
 }
 function choisir() {
   ecrire(null);
-  document.body.className = '';
   $('f').src = 'about:blank'; $('f').style.display = 'none';
   $('choix').style.display = 'flex';
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -55,18 +54,14 @@ function choisir() {
 document.querySelectorAll('#choix button').forEach(b => b.onclick = () => {
   const v = b.dataset.v;
   ecrire(v);
-  // plein écran là où le navigateur le permet (PC, Android, iPad) ; l'iPhone l'ignore
+  // Plein écran là où le navigateur le permet (PC, Android, iPad) ; l'iPhone l'ignore.
   if (v === 'ecran' && document.documentElement.requestFullscreen)
     document.documentElement.requestFullscreen().catch(() => {});
   ouvrir(v);
 });
-// bascule : un toucher sur la télécommande, double-toucher sur l'écran
-let dernier = 0;
-$('bascule').onclick = () => {
-  if (document.body.className === 'mj') return choisir();
-  const t = Date.now(); if (t - dernier < 450) choisir(); dernier = t;
-};
-// ?v=mj ou ?v=ecran force un mode ; sinon le dernier choix de l'appareil
+// Le bouton « Changer de mode » de l'application envoie ce message.
+window.addEventListener('message', e => { if (e.data === 'cormyr:choisir') choisir(); });
+
 const q = new URLSearchParams(location.search).get('v');
 const depart = (q === 'mj' || q === 'ecran') ? q : lire();
 if (depart) { ecrire(depart); ouvrir(depart); }
