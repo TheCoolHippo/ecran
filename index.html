@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -61,6 +61,91 @@ document.querySelectorAll('#choix button').forEach(b => b.onclick = () => {
 });
 // Le bouton « Changer de mode » de l'application envoie ce message.
 window.addEventListener('message', e => { if (e.data === 'cormyr:choisir') choisir(); });
+
+// ---------- Spotify Connect : la télécommande demande, cette page joue sur l'app Spotify de l'appareil ----------
+const SP_ID = '2b47ecfd45694c7d98d1833b18aff1b8';
+const SP_RETOUR = 'https://thecoolhippo.github.io/ecran/';
+const SP_SCOPES = 'user-modify-playback-state user-read-playback-state';
+const spLire = () => { try { return JSON.parse(localStorage.getItem('spotify') || 'null'); } catch (e) { return null; } };
+const spEcrire = t => { try { t ? localStorage.setItem('spotify', JSON.stringify(t)) : localStorage.removeItem('spotify'); } catch (e) {} };
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function spConnecter() {
+  const verif = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const defi = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verif)));
+  try { localStorage.setItem('spotify-verif', verif); } catch (e) {}
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: SP_ID, response_type: 'code', redirect_uri: SP_RETOUR, scope: SP_SCOPES,
+    code_challenge_method: 'S256', code_challenge: defi });
+}
+async function spJeton(corps) {
+  const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(Object.assign({ client_id: SP_ID }, corps)) });
+  if (!r.ok) throw new Error('jeton ' + r.status);
+  const j = await r.json(), ancien = spLire() || {};
+  const t = { acces: j.access_token, renouv: j.refresh_token || ancien.renouv, fin: Date.now() + (j.expires_in - 60) * 1000 };
+  spEcrire(t); return t;
+}
+async function spAcces() {
+  let t = spLire();
+  if (!t || !t.renouv) throw new Error('non-connecte');
+  if (Date.now() > t.fin) {
+    try { t = await spJeton({ grant_type: 'refresh_token', refresh_token: t.renouv }); }
+    catch (e) { spEcrire(null); throw new Error('non-connecte'); }
+  }
+  return t.acces;
+}
+async function spApi(methode, chemin, corps) {
+  const r = await fetch('https://api.spotify.com/v1' + chemin, { method: methode,
+    headers: Object.assign({ Authorization: 'Bearer ' + await spAcces() }, corps ? { 'Content-Type': 'application/json' } : {}),
+    body: corps ? JSON.stringify(corps) : undefined });
+  if (r.status === 401) { spEcrire(null); throw new Error('non-connecte'); }
+  if (r.status === 404) throw new Error('aucun-appareil');
+  if (r.status === 403) throw new Error('refuse');
+  if (!r.ok) throw new Error('erreur ' + r.status);
+  return r.status === 204 ? null : r.json().catch(() => null);
+}
+async function spAppareil() {
+  const d = ((await spApi('GET', '/me/player/devices')) || {}).devices || [];
+  const a = d.find(x => x.is_active) || d.find(x => /ipad/i.test(x.name)) || d.find(x => x.type === 'Tablet') || d.find(x => x.type === 'Smartphone') || d[0];
+  if (!a) throw new Error('aucun-appareil');
+  return a.id;
+}
+async function spJouer(lien) {
+  const m = /open\.spotify\.com\/(album|playlist|track|artist)\/([A-Za-z0-9]+)/.exec(lien || '');
+  if (!m) throw new Error('lien');
+  const dev = await spAppareil(), q = '?device_id=' + encodeURIComponent(dev);
+  const uri = 'spotify:' + m[1] + ':' + m[2];
+  await spApi('PUT', '/me/player/play' + q, m[1] === 'track' ? { uris: [uri] } : { context_uri: uri });
+  spApi('PUT', '/me/player/shuffle' + q + '&state=true').catch(() => {});
+  spApi('PUT', '/me/player/repeat' + q + '&state=context').catch(() => {});
+}
+const SP_ACTIONS = {
+  etat: async () => ({ connecte: !!(spLire() || {}).renouv }),
+  connecter: async () => { spConnecter(); return {}; },
+  deconnecter: async () => { spEcrire(null); return { connecte: false }; },
+  jouer: async m => { await spJouer(m.lien); return {}; },
+  pause: async () => { await spApi('PUT', '/me/player/pause'); return {}; },
+  reprendre: async () => { await spApi('PUT', '/me/player/play'); return {}; },
+  suivant: async () => { await spApi('POST', '/me/player/next'); return {}; },
+  volume: async m => { await spApi('PUT', '/me/player/volume?volume_percent=' + Math.max(0, Math.min(100, Math.round(m.v)))); return {}; }
+};
+window.addEventListener('message', async e => {
+  const m = e.data;
+  if (!m || typeof m !== 'object' || m.cormyr !== 'spotify' || !SP_ACTIONS[m.act]) return;
+  if (!/\.googleusercontent\.com$/.test(new URL(e.origin).hostname)) return;
+  let rep;
+  try { rep = Object.assign({ ok: true }, await SP_ACTIONS[m.act](m)); } catch (x) { rep = { ok: false, err: String(x.message || x) }; }
+  try { e.source.postMessage(Object.assign({ cormyr: 'spotify-rep', n: m.n }, rep), e.origin); } catch (x) {}
+});
+// Retour de la page de connexion Spotify.
+(async () => {
+  const p = new URLSearchParams(location.search), code = p.get('code');
+  if (!code && !p.get('error')) return;
+  history.replaceState(null, '', location.pathname);
+  if (code) { try { await spJeton({ grant_type: 'authorization_code', code, redirect_uri: SP_RETOUR, code_verifier: localStorage.getItem('spotify-verif') || '' }); } catch (e) {} }
+  try { localStorage.removeItem('spotify-verif'); } catch (e) {}
+})();
 
 const q = new URLSearchParams(location.search).get('v');
 const depart = (q === 'mj' || q === 'ecran') ? q : lire();
