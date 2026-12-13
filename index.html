@@ -30,6 +30,9 @@ const $ = id => document.getElementById(id);
 const lire = () => { try { return localStorage.getItem('mode'); } catch (e) { return null; } };
 const ecrire = v => { try { v ? localStorage.setItem('mode', v) : localStorage.removeItem('mode'); } catch (e) {} };
 
+// Spotify connecté : la page se mélange à la musique au lieu de la couper.
+try { if (navigator.audioSession && localStorage.getItem('spotify')) navigator.audioSession.type = 'ambient'; } catch (e) {}
+
 // Écran allumé : demandé ici, dans la page principale, car la page de Google est dans un cadre qui ne le permet pas.
 let verrou = null;
 async function garderAllume() {
